@@ -1,0 +1,1583 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Majoitusohjelma</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdn.jsdelivr.net/npm/ical.js@1.5.0/build/ical.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            brand: { 50: '#f0f9ff', 100: '#e0f2fe', 500: '#0ea5e9', 600: '#0284c7', 700: '#0369a1' }
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    .calendar-scroll { scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent; }
+    .calendar-scroll::-webkit-scrollbar { height: 8px; }
+    .calendar-scroll::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+    .booking-bar { transition: transform 0.15s ease, box-shadow 0.15s ease; }
+    .booking-bar:hover { transform: translateY(-1px); box-shadow: 0 4px 12px rgba(0,0,0,0.15); z-index: 10; }
+    .floor-stripe {
+      background: repeating-linear-gradient(-45deg, #fffbeb, #fffbeb 6px, #fde68a 6px, #fde68a 12px);
+    }
+    .room-conflict-stripe {
+      background: repeating-linear-gradient(-45deg, #fef2f2, #fef2f2 6px, #fecaca 6px, #fecaca 12px);
+    }
+    .floor-indicator { animation: pulse-soft 2s ease-in-out infinite; }
+    @keyframes pulse-soft {
+      0%, 100% { opacity: 0.85; }
+      50% { opacity: 1; }
+    }
+    .day-cell { min-width: 44px; width: 44px; height: 52px; }
+    .room-col { min-width: 200px; width: 200px; }
+    .modal-backdrop { backdrop-filter: blur(4px); }
+    .modal-scroll { -webkit-overflow-scrolling: touch; scroll-behavior: smooth; }
+    .booking-segment { position: absolute; top: 2px; bottom: 2px; z-index: 1; overflow: hidden; }
+    .day-cell.has-turnover::after {
+      content: ''; position: absolute; left: 50%; top: 4px; bottom: 4px;
+      width: 1px; background: rgba(0,0,0,0.1); z-index: 0; pointer-events: none;
+    }
+    .toggle-switch { position: relative; width: 44px; height: 24px; flex-shrink: 0; }
+    .toggle-switch input { opacity: 0; width: 0; height: 0; }
+    .toggle-slider {
+      position: absolute; inset: 0; background: #cbd5e1; border-radius: 9999px;
+      transition: background 0.2s; cursor: pointer;
+    }
+    .toggle-slider::before {
+      content: ''; position: absolute; width: 18px; height: 18px; left: 3px; bottom: 3px;
+      background: white; border-radius: 50%; transition: transform 0.2s; box-shadow: 0 1px 3px rgba(0,0,0,0.15);
+    }
+    .toggle-switch input:checked + .toggle-slider { background: #10b981; }
+    .toggle-switch input:checked + .toggle-slider::before { transform: translateX(20px); }
+    .toggle-switch.attention input:checked + .toggle-slider { background: #f59e0b; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen">
+
+  <!-- Kirjautuminen -->
+  <div id="authScreen" class="min-h-screen flex items-center justify-center p-4 m-4">
+    <div class="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 md:p-8 border border-slate-200">
+      <div class="flex items-center gap-3 mb-6">
+        <div class="w-12 h-12 rounded-xl bg-brand-600 flex items-center justify-center text-white shadow-md">
+          <i class="fa-solid fa-calendar-check text-lg"></i>
+        </div>
+        <div>
+          <h1 class="text-xl font-bold text-slate-900">Majoitusohjelma</h1>
+          <p class="text-sm text-slate-500">Kirjaudu sisään jatkaaksesi</p>
+        </div>
+      </div>
+      <form id="loginForm" class="space-y-4">
+        <div>
+          <label class="block text-sm font-medium text-slate-700 mb-1.5">Sähköposti</label>
+          <input type="email" id="loginEmail" required autocomplete="email" placeholder="nimi@esimerkki.fi" class="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none transition">
+        </div>
+        <div>
+          <label class="block text-sm font-medium text-slate-700 mb-1.5">Salasana</label>
+          <input type="password" id="loginPassword" required autocomplete="current-password" placeholder="••••••••" class="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none transition">
+        </div>
+        <p id="loginError" class="text-sm text-rose-600 hidden"></p>
+        <button type="submit" id="loginBtn" class="w-full inline-flex items-center justify-center gap-2 bg-brand-600 hover:bg-brand-700 text-white px-4 py-3 rounded-xl font-medium shadow-md transition">
+          <i class="fa-solid fa-right-to-bracket"></i>
+          Kirjaudu sisään
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <div id="appContent" class="hidden">
+  <!-- Header -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-40 shadow-sm">
+    <div class="max-w-full px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-4">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-brand-600 flex items-center justify-center text-white shadow-md">
+          <i class="fa-solid fa-calendar-check"></i>
+        </div>
+        <div>
+          <h1 class="text-xl font-bold text-slate-900 tracking-tight">Majoitusohjelma</h1>
+          <p class="text-xs text-slate-500">Varauskalenteri</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-3">
+        <div class="flex items-center bg-slate-100 rounded-xl p-1">
+          <button id="prevMonth" class="w-9 h-9 rounded-lg hover:bg-white hover:shadow-sm transition flex items-center justify-center text-slate-600" title="Edellinen kuukausi">
+            <i class="fa-solid fa-chevron-left text-sm"></i>
+          </button>
+          <span id="monthLabel" class="px-4 py-1.5 font-semibold text-slate-800 min-w-[160px] text-center"></span>
+          <button id="nextMonth" class="w-9 h-9 rounded-lg hover:bg-white hover:shadow-sm transition flex items-center justify-center text-slate-600" title="Seuraava kuukausi">
+            <i class="fa-solid fa-chevron-right text-sm"></i>
+          </button>
+        </div>
+        <button id="loadDemoBtn" class="inline-flex items-center gap-2 bg-white hover:bg-slate-50 text-slate-700 px-4 py-2.5 rounded-xl font-medium border border-slate-200 shadow-sm hover:shadow transition" title="Palauttaa esimerkkivaraukset">
+          <i class="fa-solid fa-rotate-left"></i>
+          Lataa demo-varaukset
+        </button>
+        <div class="flex items-center gap-2">
+          <span id="icalSyncStatus" class="text-xs text-slate-500 whitespace-nowrap hidden">Kalenterit päivitetty: —</span>
+          <button id="icalSyncBtn" class="inline-flex items-center gap-2 bg-slate-50 hover:bg-slate-100 text-slate-700 px-3 py-2.5 rounded-xl font-medium border border-slate-200 shadow-sm hover:shadow transition text-sm" title="Synkronoi Airbnb- ja Booking.com-varaukset">
+            <i class="fa-solid fa-rotate"></i>
+            Synkronoi nyt
+          </button>
+        </div>
+        <button id="addBookingBtn" class="inline-flex items-center gap-2 bg-brand-600 hover:bg-brand-700 text-white px-4 py-2.5 rounded-xl font-medium shadow-md hover:shadow-lg transition">
+          <i class="fa-solid fa-plus"></i>
+          Lisää varaus
+        </button>
+        <button id="logoutBtn" class="inline-flex items-center gap-2 bg-white hover:bg-slate-50 text-slate-700 px-4 py-2.5 rounded-xl font-medium border border-slate-200 shadow-sm hover:shadow transition" title="Kirjaudu ulos">
+          <i class="fa-solid fa-right-from-bracket"></i>
+          Kirjaudu ulos
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Legend -->
+  <div class="px-4 sm:px-6 py-3 flex flex-wrap items-center gap-4 text-sm border-b border-slate-200 bg-white">
+    <span class="text-slate-500 font-medium">Varauslähde:</span>
+    <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-rose-500"></span> Airbnb</span>
+    <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-blue-500"></span> Booking.com</span>
+    <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-emerald-500"></span> Oma</span>
+    <span class="inline-flex items-center gap-1.5 ml-2 pl-4 border-l border-slate-200">
+      <span class="w-8 h-3 rounded floor-stripe border border-amber-300"></span> Koko 1. kerros varattu
+    </span>
+    <span class="inline-flex items-center gap-1.5">
+      <span class="w-8 h-3 rounded room-conflict-stripe border border-rose-300"></span> Huoneet 1–6 varattuja
+    </span>
+    <span class="inline-flex items-center gap-1.5 ml-2 pl-4 border-l border-slate-200 text-slate-500">
+      <i class="fa-solid fa-key text-emerald-500"></i> Avainkoodi
+      <i class="fa-solid fa-triangle-exclamation text-amber-500 ml-1"></i> Huomio
+      <i class="fa-solid fa-note-sticky text-slate-400 ml-1"></i> Tehtävät
+    </span>
+  </div>
+
+  <!-- Calendar -->
+  <main class="p-4 sm:p-6">
+    <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+      <div id="calendarContainer" class="calendar-scroll overflow-x-auto"></div>
+    </div>
+  </main>
+
+  </div><!-- /appContent -->
+
+  <!-- Modal -->
+  <div id="modal" class="fixed inset-0 z-50 hidden">
+    <div class="modal-backdrop absolute inset-0 bg-slate-900/40" id="modalBackdrop"></div>
+    <div class="relative flex min-h-full items-center justify-center p-4 m-4">
+      <div id="modalPanel" class="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden">
+        <div class="shrink-0 flex items-center justify-between px-4 md:px-6 py-4 border-b border-slate-100">
+          <h2 id="modalTitle" class="text-lg font-bold text-slate-900">Lisää varaus</h2>
+          <button id="closeModal" class="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-400 hover:text-slate-600 transition">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+        <div id="modalScroll" class="modal-scroll flex-1 overflow-y-auto overscroll-contain p-4 md:p-6">
+          <form id="bookingForm" class="space-y-4">
+          <div>
+            <label class="block text-sm font-medium text-slate-700 mb-1.5">Huone</label>
+            <select id="formRoom" required class="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none transition"></select>
+          </div>
+          <div>
+            <label class="block text-sm font-medium text-slate-700 mb-1.5">Asiakkaan nimi</label>
+            <input type="text" id="formGuest" required placeholder="Esim. Matti Meikäläinen" class="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none transition">
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label class="block text-sm font-medium text-slate-700 mb-1.5">Yhteystiedot</label>
+              <input type="text" id="formContact" placeholder="Puhelin / sähköposti" class="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none transition">
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-slate-700 mb-1.5">Hinta per yö (€)</label>
+              <input type="number" id="formPricePerNight" min="0" step="0.01" placeholder="0.00" class="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none transition">
+            </div>
+          </div>
+          <p id="formPricePreview" class="text-sm text-slate-500 -mt-2 hidden"></p>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label class="block text-sm font-medium text-slate-700 mb-1.5">Tulopäivä</label>
+              <input type="date" id="formCheckIn" required class="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none transition">
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-slate-700 mb-1.5">Lähtöpäivä</label>
+              <input type="date" id="formCheckOut" required class="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none transition">
+            </div>
+          </div>
+          <div>
+            <label class="block text-sm font-medium text-slate-700 mb-1.5">Varauslähde</label>
+            <select id="formSource" required class="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none transition">
+              <option value="airbnb">Airbnb</option>
+              <option value="booking">Booking.com</option>
+              <option value="own">Oma / Manuaalinen</option>
+            </select>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label class="flex items-center gap-3 p-3 rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50 transition">
+              <input type="checkbox" id="formKeySent" class="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500">
+              <span class="text-sm font-medium text-slate-700"><i class="fa-solid fa-key text-emerald-500 mr-1"></i>Avainkoodi lähetetty</span>
+            </label>
+            <label class="flex items-center gap-3 p-3 rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50 transition">
+              <input type="checkbox" id="formNeedsAttention" class="w-4 h-4 rounded border-slate-300 text-amber-500 focus:ring-amber-500">
+              <span class="text-sm font-medium text-slate-700"><i class="fa-solid fa-triangle-exclamation text-amber-500 mr-1"></i>Vaatii erityistoimenpiteitä</span>
+            </label>
+          </div>
+          <div>
+            <label class="block text-sm font-medium text-slate-700 mb-1.5"><i class="fa-solid fa-note-sticky text-slate-400 mr-1"></i>Muistiinpanot / Tehtävät</label>
+            <textarea id="formNotes" rows="3" placeholder="Esim. Lisää WC-paperia, Tarkista saunan kiuas..." class="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none transition resize-none"></textarea>
+          </div>
+          </form>
+        </div>
+        <div id="modalFooter" class="shrink-0 border-t border-slate-100 p-4 md:p-6 bg-white rounded-b-2xl shadow-[0_-4px_12px_-4px_rgba(0,0,0,0.08)]">
+          <div class="flex gap-3">
+            <button type="button" id="cancelModal" class="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 font-medium hover:bg-slate-50 transition">Peruuta</button>
+            <button type="submit" form="bookingForm" class="flex-1 px-4 py-2.5 rounded-xl bg-brand-600 text-white font-medium hover:bg-brand-700 shadow-md transition">
+              <i class="fa-solid fa-check mr-1.5"></i>Tallenna
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ─── Data ───────────────────────────────────────────────────────────
+    const PROPERTIES = [
+      {
+        id: 'merilinna',
+        name: 'MERILINNA',
+        icon: 'fa-water',
+        rooms: Array.from({ length: 6 }, (_, i) => ({
+          id: `merilinna-${i + 1}`,
+          label: `Huone ${i + 1}`,
+          propertyId: 'merilinna',
+          floorLinked: false
+        }))
+      },
+      {
+        id: 'kaupunki',
+        name: '1.KERROS / RAJATORNI',
+        icon: 'fa-city',
+        rooms: [
+          ...Array.from({ length: 6 }, (_, i) => ({
+            id: `kaupunki-${i + 1}`,
+            label: `Huone ${i + 1}`,
+            propertyId: 'kaupunki',
+            floorLinked: true
+          })),
+          {
+            id: 'kaupunki-koko-1',
+            label: 'Koko 1. kerros',
+            propertyId: 'kaupunki',
+            isWholeFloor: true,
+            floorLinked: false
+          }
+        ]
+      },
+      {
+        id: 'asunto',
+        name: '7.KERROS / RAJATORNI',
+        icon: 'fa-building',
+        rooms: [{
+          id: 'asunto-7',
+          label: '7. kerroksen asunto',
+          propertyId: 'asunto',
+          floorLinked: false
+        }]
+      }
+    ];
+
+    const ALL_ROOMS = PROPERTIES.flatMap(p => p.rooms);
+
+    const SOURCE_STYLES = {
+      airbnb:  { bg: 'bg-rose-500',   light: 'bg-rose-50',   border: 'border-rose-400',   text: 'text-rose-700',   label: 'Airbnb' },
+      booking: { bg: 'bg-blue-500',   light: 'bg-blue-50',   border: 'border-blue-400',   text: 'text-blue-700',   label: 'Booking.com' },
+      own:     { bg: 'bg-emerald-500', light: 'bg-emerald-50', border: 'border-emerald-400', text: 'text-emerald-700', label: 'Oma' }
+    };
+
+    const WEEKDAYS = ['Ma', 'Ti', 'Ke', 'To', 'Pe', 'La', 'Su'];
+    const MONTHS_FI = ['Tammikuu', 'Helmikuu', 'Maaliskuu', 'Huhtikuu', 'Toukokuu', 'Kesäkuu',
+                       'Heinäkuu', 'Elokuu', 'Syyskuu', 'Lokakuu', 'Marraskuu', 'Joulukuu'];
+
+    const KAUPUNKI_ROOM_IDS = ['kaupunki-1', 'kaupunki-2', 'kaupunki-3', 'kaupunki-4', 'kaupunki-5', 'kaupunki-6'];
+
+    // ─── iCal-syötteet ──────────────────────────────────────────────────
+    const AIRBNB_ICAL_URL = 'https://www.airbnb.fi/calendar/ical/899689749966538283.ics?t=4c8ebd4afeae49a3be44ec3b4e92b975';
+    const AIRBNB_DEFAULT_ROOM_ID = 'kaupunki-koko-1'; // Koko 1. kerros (Airbnb-listing)
+    const BOOKING_ICAL_FEEDS = [
+      { roomId: 'merilinna-1', url: 'https://ical.booking.com/v1/export?t=8c1c3b45-5f86-444b-8800-a3ebe4b8e080' },
+      { roomId: 'merilinna-2', url: 'https://ical.booking.com/v1/export?t=bc5da4c8-581a-4600-ba94-ff33a4882f54' },
+      { roomId: 'merilinna-3', url: 'https://ical.booking.com/v1/export?t=13b7b947-d29b-49dc-bed2-a66e591e6ee4' },
+      { roomId: 'merilinna-4', url: 'https://ical.booking.com/v1/export?t=e8c0fd3a-1778-468c-9ed3-d6ef755f770f' },
+      { roomId: 'merilinna-5', url: 'https://ical.booking.com/v1/export?t=570ecab3-9c0c-47e2-b3ae-125ae7d1184c' },
+      { roomId: 'merilinna-6', url: 'https://ical.booking.com/v1/export?t=bb2efbf8-b7ad-450e-9d90-6e5a106fb205' }
+    ];
+    const ICAL_SYNC_INTERVAL_MS = 300000; // 5 min
+    const USE_SUPABASE_ICAL_PROXY = true;
+
+    // ─── Supabase ───────────────────────────────────────────────────────
+    const SUPABASE_URL = 'https://cxjcwgtjdttnaozismah.supabase.co';
+    const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImN4amN3Z3RqZHR0bmFvemlzbWFoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODU3NzA2MjMsImV4cCI6MjEwMTM0NjYyM30.FX94hqkRHC_CZKKGSSZf1uWjando1TDtgZZZkvos3as';
+    const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+    let currentDate = new Date();
+    let bookings = [];
+    let bookingIdCounter = 1;
+    let realtimeChannel = null;
+    let currentUserId = null;
+    let icalSyncInterval = null;
+    let icalSyncInProgress = false;
+    let appInitialized = false;
+
+    function bookingIdsMatch(a, b) {
+      return String(a) === String(b);
+    }
+
+    function rowToBooking(row) {
+      return normalizeBooking({
+        id: row.id,
+        roomId: row.room_id,
+        guest: row.guest,
+        contact: row.contact,
+        pricePerNight: row.price_per_night,
+        checkIn: row.check_in,
+        checkOut: row.check_out,
+        source: row.source,
+        keySent: row.key_sent,
+        needsAttention: row.needs_attention,
+        notes: row.notes,
+        icalUid: row.ical_uid
+      });
+    }
+
+    function bookingToRow(b) {
+      return {
+        room_id: b.roomId,
+        guest: b.guest,
+        contact: b.contact || '',
+        price_per_night: b.pricePerNight,
+        check_in: b.checkIn,
+        check_out: b.checkOut,
+        source: b.source,
+        key_sent: !!b.keySent,
+        needs_attention: !!b.needsAttention,
+        notes: b.notes || '',
+        ical_uid: b.icalUid || null
+      };
+    }
+
+    async function fetchBookingsFromDb() {
+      const { data, error } = await supabaseClient.from('bookings').select('*').order('check_in', { ascending: true });
+      if (error) {
+        console.error('Varausten haku epäonnistui:', error);
+        alert('Varausten lataus epäonnistui: ' + error.message);
+        return false;
+      }
+      bookings = (data || []).map(rowToBooking);
+      const numericIds = bookings.map(b => Number(b.id)).filter(n => !isNaN(n));
+      bookingIdCounter = numericIds.length ? Math.max(...numericIds) + 1 : 1;
+      return true;
+    }
+
+    async function insertBookingToDb(bookingData) {
+      const { data, error } = await supabaseClient.from('bookings').insert(bookingToRow(bookingData)).select().single();
+      if (error) throw error;
+      return rowToBooking(data);
+    }
+
+    async function updateBookingInDb(id, updates) {
+      const existing = bookings.find(b => bookingIdsMatch(b.id, id));
+      if (!existing) return null;
+      const merged = normalizeBooking({ ...existing, ...updates });
+      const { data, error } = await supabaseClient.from('bookings').update(bookingToRow(merged)).eq('id', id).select().single();
+      if (error) throw error;
+      return rowToBooking(data);
+    }
+
+    async function deleteBookingFromDb(id) {
+      const { error } = await supabaseClient.from('bookings').delete().eq('id', id);
+      if (error) throw error;
+    }
+
+    function subscribeBookingsRealtime() {
+      if (realtimeChannel) {
+        supabaseClient.removeChannel(realtimeChannel);
+        realtimeChannel = null;
+      }
+      realtimeChannel = supabaseClient
+        .channel('public:bookings')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'bookings' }, async () => {
+          await fetchBookingsFromDb();
+          renderCalendar();
+        })
+        .subscribe();
+    }
+
+    async function showAppForSession(session) {
+      if (!session) return;
+      currentUserId = session.user?.id || null;
+      document.getElementById('authScreen').classList.add('hidden');
+      document.getElementById('appContent').classList.remove('hidden');
+      if (appInitialized) return;
+      appInitialized = true;
+      try {
+        await fetchBookingsFromDb();
+        renderCalendar();
+        subscribeBookingsRealtime();
+        startIcalSyncSchedule();
+        void syncAllIcalFeeds();
+      } catch (err) {
+        appInitialized = false;
+        console.error('Sovelluksen lataus epäonnistui:', err);
+        alert('Sovelluksen lataus epäonnistui: ' + (err.message || err));
+      }
+    }
+
+    function showLoginScreen() {
+      currentUserId = null;
+      appInitialized = false;
+      stopIcalSyncSchedule();
+      document.getElementById('authScreen').classList.remove('hidden');
+      document.getElementById('appContent').classList.add('hidden');
+      if (realtimeChannel) {
+        supabaseClient.removeChannel(realtimeChannel);
+        realtimeChannel = null;
+      }
+      bookings = [];
+    }
+
+    async function initAuth() {
+      supabaseClient.auth.onAuthStateChange((event, session) => {
+        if (event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') return;
+        if (session) void showAppForSession(session);
+        else showLoginScreen();
+      });
+
+      const { data: { session } } = await supabaseClient.auth.getSession();
+      if (session) await showAppForSession(session);
+      else showLoginScreen();
+    }
+
+    function normalizeBooking(b) {
+      let pricePerNight = b.pricePerNight;
+      if (pricePerNight == null && b.price != null && b.checkIn && b.checkOut) {
+        const n = nightsBetween(b.checkIn, b.checkOut);
+        pricePerNight = n > 0 ? Math.round((b.price / n) * 100) / 100 : b.price;
+      }
+      return {
+        ...b,
+        pricePerNight: pricePerNight ?? null,
+        keySent: !!b.keySent,
+        needsAttention: !!b.needsAttention,
+        contact: b.contact || '',
+        notes: b.notes || '',
+        icalUid: b.icalUid || null
+      };
+    }
+
+    // ─── iCal sync ──────────────────────────────────────────────────────
+    function icalTimeToDateStr(time) {
+      if (!time) return '';
+      if (time.isDate) {
+        const y = time.year;
+        const m = String(time.month).padStart(2, '0');
+        const d = String(time.day).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+      }
+      const js = time.toJSDate();
+      return formatDate(js);
+    }
+
+    function validateIcalText(text) {
+      if (!text || !text.includes('BEGIN:VCALENDAR')) throw new Error('Virheellinen iCal-vastaus');
+      return text;
+    }
+
+    function isBlockedIcalEvent(summary, description, source) {
+      // Booking.com piilottaa vieraan nimen — varaukset tulevat usein "CLOSED - Not available"
+      if (source === 'booking') return false;
+      const text = (summary + ' ' + description).toLowerCase();
+      return /not available|unavailable|closed|blocked|ei saatavilla|suljettu/.test(text);
+    }
+
+    function normalizeIcalGuest(summary, defaultGuest, source) {
+      const s = (summary || '').trim();
+      if (!s) return defaultGuest;
+      if (source === 'booking' && /closed|not available|unavailable/i.test(s)) return defaultGuest;
+      if (source === 'airbnb' && /not available|unavailable/i.test(s)) return defaultGuest;
+      return s;
+    }
+
+    async function fetchIcalViaSupabase(url) {
+      const { data, error } = await supabaseClient.functions.invoke('fetch-airbnb-ical', { body: { url } });
+      if (error) throw error;
+      if (data?.error) throw new Error(data.error);
+      return validateIcalText(data?.ics || data);
+    }
+
+    async function fetchIcalViaProxies(url) {
+      const attempts = [
+        async () => {
+          const res = await fetch('https://corsproxy.io/?' + encodeURIComponent(url));
+          if (!res.ok) throw new Error('corsproxy HTTP ' + res.status);
+          return validateIcalText(await res.text());
+        },
+        async () => {
+          const res = await fetch('https://api.allorigins.win/get?url=' + encodeURIComponent(url));
+          if (!res.ok) throw new Error('allorigins HTTP ' + res.status);
+          const json = await res.json();
+          return validateIcalText(json.contents);
+        },
+        async () => {
+          const res = await fetch('https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(url));
+          if (!res.ok) throw new Error('codetabs HTTP ' + res.status);
+          return validateIcalText(await res.text());
+        }
+      ];
+
+      let lastError;
+      for (const attempt of attempts) {
+        try {
+          return await attempt();
+        } catch (err) {
+          lastError = err;
+        }
+      }
+      throw lastError || new Error('Kaikki CORS-proxyt epäonnistuivat');
+    }
+
+    async function fetchIcalText(url) {
+      if (USE_SUPABASE_ICAL_PROXY) {
+        try {
+          return await fetchIcalViaSupabase(url);
+        } catch {
+          // Hiljainen fallback proxyihin
+        }
+      }
+      return fetchIcalViaProxies(url);
+    }
+
+    function parseIcalEvents(icsText, defaultGuest, source) {
+      if (!window.ICAL) throw new Error('iCal-kirjasto puuttuu');
+      const jcal = ICAL.parse(icsText);
+      const comp = new ICAL.Component(jcal);
+      return comp.getAllSubcomponents('vevent').map(vevent => {
+        const event = new ICAL.Event(vevent);
+        const uid = (event.uid || '').trim();
+        const checkIn = icalTimeToDateStr(event.startDate);
+        const checkOut = icalTimeToDateStr(event.endDate);
+        const summary = (event.summary || '').trim();
+        const description = (event.description || '').trim();
+        return {
+          uid,
+          checkIn,
+          checkOut,
+          guest: normalizeIcalGuest(summary, defaultGuest, source),
+          notes: description
+        };
+      }).filter(ev =>
+        ev.checkIn && ev.checkOut && ev.checkIn !== ev.checkOut &&
+        !isBlockedIcalEvent(ev.guest, ev.notes, source)
+      );
+    }
+
+    function findExistingIcalBooking(ev, source, roomId) {
+      return bookings.find(b => b.source === source && b.roomId === roomId && (
+        (b.icalUid && ev.uid && b.icalUid === ev.uid) ||
+        (b.checkIn === ev.checkIn && b.checkOut === ev.checkOut)
+      ));
+    }
+
+    function updateIcalSyncUI(date, error) {
+      const el = document.getElementById('icalSyncStatus');
+      if (!el) return;
+      el.classList.remove('hidden');
+      if (error) {
+        el.textContent = 'Synkronointi epäonnistui';
+        el.className = 'text-xs text-rose-500 whitespace-nowrap';
+        el.title = error;
+        return;
+      }
+      if (date) {
+        const timeStr = date.toLocaleTimeString('fi-FI', { hour: '2-digit', minute: '2-digit' });
+        el.textContent = 'Kalenterit päivitetty: ' + timeStr;
+        el.className = 'text-xs text-slate-500 whitespace-nowrap';
+        el.title = date.toLocaleString('fi-FI');
+      }
+    }
+
+    function setIcalSyncButtonLoading(loading) {
+      const btn = document.getElementById('icalSyncBtn');
+      if (!btn) return;
+      btn.disabled = loading;
+      btn.innerHTML = loading
+        ? '<i class="fa-solid fa-spinner fa-spin"></i> Synkronoidaan...'
+        : '<i class="fa-solid fa-rotate"></i> Synkronoi nyt';
+    }
+
+    async function syncIcalFeed({ url, roomId, source, defaultGuest }) {
+      const icsText = await fetchIcalText(url);
+      const events = parseIcalEvents(icsText, defaultGuest, source);
+      let inserted = 0;
+      let updated = 0;
+
+      for (const ev of events) {
+        const existing = findExistingIcalBooking(ev, source, roomId);
+        if (existing) {
+          const updates = {};
+          if (ev.uid && existing.icalUid !== ev.uid) updates.icalUid = ev.uid;
+          if (existing.checkIn !== ev.checkIn) updates.checkIn = ev.checkIn;
+          if (existing.checkOut !== ev.checkOut) updates.checkOut = ev.checkOut;
+          if (Object.keys(updates).length) {
+            await updateBookingInDb(existing.id, updates);
+            updated++;
+          }
+          continue;
+        }
+
+        const conflict = getBookingConflict(roomId, ev.checkIn, ev.checkOut, null);
+        if (conflict) {
+          console.warn(`${source}-varaus ohitettu (ristiriita):`, roomId, ev.uid || ev.guest, conflict);
+          continue;
+        }
+
+        await insertBookingToDb({
+          roomId,
+          guest: ev.guest,
+          contact: '',
+          pricePerNight: null,
+          checkIn: ev.checkIn,
+          checkOut: ev.checkOut,
+          source,
+          keySent: false,
+          needsAttention: false,
+          notes: ev.notes,
+          icalUid: ev.uid || null
+        });
+        inserted++;
+      }
+
+      if (inserted || updated) {
+        console.info(`iCal synkronoitu (${roomId}): ${inserted} uutta, ${updated} päivitettyä`);
+      }
+      return { inserted, updated, eventCount: events.length };
+    }
+
+    async function syncAllIcalFeeds() {
+      if (icalSyncInProgress || !currentUserId) return;
+      icalSyncInProgress = true;
+      setIcalSyncButtonLoading(true);
+      try {
+        let totalInserted = 0;
+        let totalUpdated = 0;
+        const errors = [];
+
+        const feeds = [
+          { url: AIRBNB_ICAL_URL, roomId: AIRBNB_DEFAULT_ROOM_ID, source: 'airbnb', defaultGuest: 'Airbnb - Varaus' },
+          ...BOOKING_ICAL_FEEDS.map(f => ({ ...f, source: 'booking', defaultGuest: 'Booking.com - Varaus' }))
+        ];
+
+        for (const feed of feeds) {
+          try {
+            const result = await syncIcalFeed(feed);
+            totalInserted += result.inserted;
+            totalUpdated += result.updated;
+          } catch (err) {
+            errors.push(`${feed.roomId}: ${err.message || err}`);
+            console.error(`iCal-synkronointi epäonnistui (${feed.roomId}):`, err);
+          }
+        }
+
+        await fetchBookingsFromDb();
+        renderCalendar();
+
+        if (errors.length === feeds.length) {
+          throw new Error(errors.join('; '));
+        }
+
+        updateIcalSyncUI(new Date());
+        if (errors.length) {
+          const el = document.getElementById('icalSyncStatus');
+          if (el) el.title = 'Osittainen virhe: ' + errors.join('; ');
+        }
+        if (totalInserted || totalUpdated) {
+          console.info(`iCal synkronoitu: ${totalInserted} uutta, ${totalUpdated} päivitettyä`);
+        }
+      } catch (err) {
+        console.error('iCal-synkronointi epäonnistui:', err);
+        updateIcalSyncUI(null, err.message || String(err));
+      } finally {
+        icalSyncInProgress = false;
+        setIcalSyncButtonLoading(false);
+      }
+    }
+
+    function startIcalSyncSchedule() {
+      stopIcalSyncSchedule();
+      icalSyncInterval = setInterval(() => void syncAllIcalFeeds(), ICAL_SYNC_INTERVAL_MS);
+    }
+
+    function stopIcalSyncSchedule() {
+      if (icalSyncInterval) {
+        clearInterval(icalSyncInterval);
+        icalSyncInterval = null;
+      }
+    }
+
+    function isExternalSource(source) {
+      return source === 'airbnb' || source === 'booking';
+    }
+
+    function formatEuro(amount) {
+      if (amount == null || isNaN(amount)) return '–';
+      return Number(amount).toFixed(2).replace('.', ',') + ' €';
+    }
+
+    function calcTotalPrice(pricePerNight, checkIn, checkOut) {
+      if (pricePerNight == null || !checkIn || !checkOut) return null;
+      if (parseDate(checkOut) <= parseDate(checkIn)) return null;
+      return Math.round(pricePerNight * nightsBetween(checkIn, checkOut) * 100) / 100;
+    }
+
+    function formatPriceDisplay(booking) {
+      if (booking.pricePerNight == null) return '–';
+      const nights = nightsBetween(booking.checkIn, booking.checkOut);
+      const total = calcTotalPrice(booking.pricePerNight, booking.checkIn, booking.checkOut);
+      const nightWord = nights === 1 ? 'yö' : 'yötä';
+      return `${formatEuro(booking.pricePerNight)} / yö (${nights} ${nightWord} = ${formatEuro(total)})`;
+    }
+
+    function updatePricePreview(prefix = 'form') {
+      const preview = document.getElementById(`${prefix}PricePreview`);
+      if (!preview) return;
+      const priceEl = document.getElementById(`${prefix}PricePerNight`);
+      const checkInEl = document.getElementById(`${prefix}CheckIn`);
+      const checkOutEl = document.getElementById(`${prefix}CheckOut`);
+      if (!priceEl || !checkInEl || !checkOutEl) return;
+
+      const pricePerNight = priceEl.value !== '' ? parseFloat(priceEl.value) : null;
+      const checkIn = checkInEl.value;
+      const checkOut = checkOutEl.value;
+
+      if (pricePerNight == null || !checkIn || !checkOut || parseDate(checkOut) <= parseDate(checkIn)) {
+        preview.classList.add('hidden');
+        return;
+      }
+      const nights = nightsBetween(checkIn, checkOut);
+      const total = calcTotalPrice(pricePerNight, checkIn, checkOut);
+      const nightWord = nights === 1 ? 'yö' : 'yötä';
+      preview.textContent = `${formatEuro(pricePerNight)} / yö (${nights} ${nightWord} = ${formatEuro(total)})`;
+      preview.classList.remove('hidden');
+    }
+
+    function bindPricePreviewListeners(prefix = 'form') {
+      ['PricePerNight', 'CheckIn', 'CheckOut'].forEach(field => {
+        const el = document.getElementById(`${prefix}${field}`);
+        el?.addEventListener('input', () => updatePricePreview(prefix));
+        el?.addEventListener('change', () => updatePricePreview(prefix));
+      });
+      updatePricePreview(prefix);
+    }
+
+    // ─── Demo data ──────────────────────────────────────────────────────
+    function getDemoBookings() {
+      const y = currentDate.getFullYear();
+      const m = currentDate.getMonth();
+      const d = (day) => formatDate(new Date(y, m, day));
+
+      return [
+        { id: 1, roomId: 'merilinna-1', guest: 'Anna Korhonen', contact: 'anna.k@email.fi, +358 40 123 4567', pricePerNight: 84, checkIn: d(2), checkOut: d(7), source: 'airbnb', keySent: true, needsAttention: false, notes: 'Late check-in klo 22, 2 aikuista' },
+        { id: 2, roomId: 'merilinna-4', guest: 'Emma & Oliver Brown', contact: 'emma.brown@gmail.com', pricePerNight: 77, checkIn: d(9), checkOut: d(14), source: 'airbnb', keySent: false, needsAttention: true, notes: 'Lisää WC-paperia, pyytävät extratyynyjä' },
+        { id: 3, roomId: 'merilinna-6', guest: 'Yuki Tanaka', contact: '+81 90 1234 5678', pricePerNight: 73, checkIn: d(20), checkOut: d(27), source: 'airbnb', keySent: true, needsAttention: false, notes: 'Kansainvälinen vieras, englanti' },
+        { id: 4, roomId: 'kaupunki-1', guest: 'Maria Schmidt', contact: 'maria.s@web.de', pricePerNight: 74, checkIn: d(4), checkOut: d(8), source: 'airbnb', keySent: true, needsAttention: false, notes: '2 aikuista, 1 lapsi' },
+        { id: 5, roomId: 'kaupunki-5', guest: 'Lucas Martin', contact: 'lucas.martin@email.fr', pricePerNight: 85, checkIn: d(22), checkOut: d(26), source: 'airbnb', keySent: false, needsAttention: false, notes: '' },
+        { id: 6, roomId: 'merilinna-2', guest: 'James Wilson', contact: '+44 7700 900123', pricePerNight: 75, checkIn: d(5), checkOut: d(11), source: 'booking', keySent: true, needsAttention: false, notes: 'Non-refundable' },
+        { id: 7, roomId: 'merilinna-3', guest: 'Sofia Lindström', contact: 'sofia.l@hotmail.se', pricePerNight: 99, checkIn: d(15), checkOut: d(19), source: 'booking', keySent: false, needsAttention: true, notes: 'Tarkista saunan kiuas ennen tuloa' },
+        { id: 8, roomId: 'kaupunki-2', guest: 'Pekka Nieminen', contact: 'pekkanieminen@outlook.com, 050 987 6543', pricePerNight: 70, checkIn: d(6), checkOut: d(10), source: 'booking', keySent: true, needsAttention: false, notes: 'Laskutus yritykselle' },
+        { id: 9, roomId: 'kaupunki-3', guest: 'Hans Müller', contact: '+49 170 555 8899', pricePerNight: 78, checkIn: d(17), checkOut: d(21), source: 'booking', keySent: false, needsAttention: false, notes: '' },
+        { id: 10, roomId: 'merilinna-5', guest: 'Liisa Virtanen', contact: '040 111 2233', pricePerNight: 88, checkIn: d(12), checkOut: d(16), source: 'own', keySent: true, needsAttention: false, notes: 'Vakioasiakas, -10 % alennus' },
+        { id: 11, roomId: 'kaupunki-koko-1', guest: 'TechCorp Oy / Markku Laakso', contact: 'markku.laakso@techcorp.fi, 010 234 5678', pricePerNight: 450, checkIn: d(11), checkOut: d(15), source: 'own', keySent: false, needsAttention: true, notes: 'Koko kerros – yritystilaisuus. Tarkista kahvinkeitin ja flipchartit.' },
+        { id: 12, roomId: 'kaupunki-4', guest: 'Tiina Salo', contact: 'tiina.salo@gmail.com', pricePerNight: 133, checkIn: d(16), checkOut: d(18), source: 'own', keySent: false, needsAttention: false, notes: 'Yön yli, viikonloppuvieras' },
+        { id: 13, roomId: 'asunto-7', guest: 'Tom Anderson', contact: 'tom.anderson@email.com', pricePerNight: 89, checkIn: d(1), checkOut: d(8), source: 'airbnb', keySent: true, needsAttention: false, notes: 'Pitkä oleskelu, avainkoodilla sisään' },
+        { id: 14, roomId: 'asunto-7', guest: 'Riikka & Antti Järvinen', contact: '040 555 6677', pricePerNight: 120, checkIn: d(24), checkOut: d(28), source: 'own', keySent: true, needsAttention: true, notes: 'Omistajan sukulainen. Vaihda liinavaatteet ennen tuloa.' }
+      ].map(normalizeBooking);
+    }
+
+    async function applyDemoBookings() {
+      if (!confirm('Tämä lisää esimerkkivaraukset tietokantaan. Jatketaanko?')) return;
+      try {
+        for (const demo of getDemoBookings()) {
+          const { id, ...rest } = demo;
+          await insertBookingToDb(rest);
+        }
+        await fetchBookingsFromDb();
+        renderCalendar();
+      } catch (err) {
+        alert('Demo-varausten lataus epäonnistui: ' + err.message);
+      }
+    }
+
+    // ─── Date helpers ───────────────────────────────────────────────────
+    function formatDate(date) {
+      const y = date.getFullYear();
+      const mo = String(date.getMonth() + 1).padStart(2, '0');
+      const da = String(date.getDate()).padStart(2, '0');
+      return `${y}-${mo}-${da}`;
+    }
+
+    function parseDate(str) {
+      const [y, m, d] = str.split('-').map(Number);
+      return new Date(y, m - 1, d);
+    }
+
+    function daysInMonth(year, month) {
+      return new Date(year, month + 1, 0).getDate();
+    }
+
+    function getWeekday(year, month, day) {
+      const d = new Date(year, month, day - 1);
+      return (d.getDay() + 6) % 7; // Mon=0
+    }
+
+    function isWeekend(year, month, day) {
+      const wd = getWeekday(year, month, day);
+      return wd >= 5;
+    }
+
+    function isToday(year, month, day) {
+      const today = new Date();
+      return today.getFullYear() === year && today.getMonth() === month && today.getDate() === day;
+    }
+
+    function dateOverlapsMonth(checkIn, checkOut, year, month) {
+      const monthStart = new Date(year, month, 1);
+      const monthEndExclusive = new Date(year, month + 1, 1);
+      const start = parseDate(checkIn);
+      const end = parseDate(checkOut);
+      // Lähtöpäivä näkyy kalenterissa, mutta yö on [checkIn, checkOut)
+      return start < monthEndExclusive && end >= monthStart;
+    }
+
+    function isTurnoverDay(roomBookings, year, month, day) {
+      const dateStr = formatDate(new Date(year, month, day));
+      const hasDepart = roomBookings.some(b => b.checkOut === dateStr && b.checkIn !== dateStr);
+      const hasArrive = roomBookings.some(b => b.checkIn === dateStr);
+      return hasDepart && hasArrive;
+    }
+
+    function renderContinuousBar(booking, style, innerStyle) {
+      const iconPad = bookingIconCount(booking) > 0 ? ' pr-[52px]' : '';
+      let html = `<div class="booking-bar ${style.bg} text-white rounded-lg px-2 py-1.5 cursor-pointer absolute top-0.5 bottom-0.5 flex flex-col justify-center overflow-hidden z-[2]"`;
+      html += ` style="${innerStyle}"`;
+      html += ` data-booking-id="${booking.id}" title="${getBookingBarTitle(booking)}">`;
+      if (bookingIconCount(booking) > 0) html += renderBookingIcons(booking);
+      html += `<div class="font-semibold text-xs truncate leading-tight${iconPad}">${escapeHtml(booking.guest)}</div>`;
+      html += `<div class="text-[10px] opacity-80 truncate${iconPad}">${style.label}</div>`;
+      html += `</div>`;
+      return html;
+    }
+
+    function renderHalfBar(booking, side) {
+      const style = SOURCE_STYLES[booking.source];
+      const isLeft = side === 'left';
+      const pos = isLeft
+        ? 'left:1px;width:calc(50% - 2px);border-radius:0.5rem 0.125rem 0.125rem 0.5rem'
+        : 'left:50%;width:calc(50% - 2px);border-radius:0.125rem 0.5rem 0.5rem 0.125rem';
+      let html = `<div class="booking-bar ${style.bg} text-white px-1 py-0.5 cursor-pointer absolute top-0.5 bottom-0.5 flex flex-col justify-center overflow-hidden z-[2]"`;
+      html += ` style="${pos}" data-booking-id="${booking.id}" title="${getBookingBarTitle(booking)}">`;
+      html += `<div class="font-semibold text-[9px] truncate leading-tight">${escapeHtml(booking.guest.split(' ')[0])}</div>`;
+      html += `</div>`;
+      return html;
+    }
+
+    function getLastNightDay(booking, year, month, days) {
+      const lastNight = new Date(parseDate(booking.checkOut));
+      lastNight.setDate(lastNight.getDate() - 1);
+      if (lastNight.getFullYear() === year && lastNight.getMonth() === month) {
+        return lastNight.getDate();
+      }
+      return days;
+    }
+
+    function nightsBetween(checkIn, checkOut) {
+      const start = parseDate(checkIn);
+      const end = parseDate(checkOut);
+      return Math.max(1, Math.round((end - start) / 86400000));
+    }
+
+    function datesOverlap(checkInA, checkOutA, checkInB, checkOutB) {
+      const startA = parseDate(checkInA);
+      const endA = parseDate(checkOutA);
+      const startB = parseDate(checkInB);
+      const endB = parseDate(checkOutB);
+      return startA < endB && startB < endA;
+    }
+
+    function getBookingConflict(roomId, checkIn, checkOut, excludeId = null) {
+      const isWholeFloor = roomId === 'kaupunki-koko-1';
+      const isKaupunkiRoom = KAUPUNKI_ROOM_IDS.includes(roomId);
+
+      for (const b of bookings) {
+        if (excludeId != null && bookingIdsMatch(b.id, excludeId)) continue;
+        if (!datesOverlap(checkIn, checkOut, b.checkIn, b.checkOut)) continue;
+
+        // Sama huone jo varattu
+        if (b.roomId === roomId) {
+          return `"${b.guest}" on jo varannut saman huoneen (${b.checkIn} – ${b.checkOut}).`;
+        }
+
+        // Koko kerros vs. yksittäinen huone
+        if (isWholeFloor && KAUPUNKI_ROOM_IDS.includes(b.roomId)) {
+          const room = ALL_ROOMS.find(r => r.id === b.roomId);
+          return `Koko 1. kerrosta ei voi varata: ${room?.label || 'Huone'} on jo varattu (${b.guest}, ${b.checkIn} – ${b.checkOut}).`;
+        }
+        if (isKaupunkiRoom && b.roomId === 'kaupunki-koko-1') {
+          return `Huonetta ei voi varata: Koko 1. kerros on varattu (${b.guest}, ${b.checkIn} – ${b.checkOut}).`;
+        }
+      }
+      return null;
+    }
+
+    // ─── Floor booking logic ────────────────────────────────────────────
+    function getActiveFloorBookings(year, month) {
+      return bookings.filter(b =>
+        b.roomId === 'kaupunki-koko-1' && dateOverlapsMonth(b.checkIn, b.checkOut, year, month)
+      );
+    }
+
+    function isFloorBookedOnDay(day, year, month, floorBookings) {
+      const dateStr = formatDate(new Date(year, month, day));
+      return floorBookings.some(b => {
+        const start = parseDate(b.checkIn);
+        const end = parseDate(b.checkOut);
+        const current = parseDate(dateStr);
+        return current >= start && current < end;
+      });
+    }
+
+    function isIndividualRoomBookedOnDay(day, year, month) {
+      const dateStr = formatDate(new Date(year, month, day));
+      return bookings.some(b => {
+        if (!KAUPUNKI_ROOM_IDS.includes(b.roomId)) return false;
+        const start = parseDate(b.checkIn);
+        const end = parseDate(b.checkOut);
+        const current = parseDate(dateStr);
+        return current >= start && current < end;
+      });
+    }
+
+    function renderFloorOverlay(floorInd) {
+      if (!floorInd) return '';
+      return `<div class="floor-indicator floor-stripe absolute inset-0.5 rounded-md border border-amber-300 flex items-center justify-center p-0.5 pointer-events-none z-0" title="Koko 1. kerros varattu">
+        <span class="text-[8px] leading-tight font-semibold text-amber-800 text-center">Koko 1. kerros varattu</span>
+      </div>`;
+    }
+
+    function renderRoomConflictOverlay(conflictInd) {
+      if (!conflictInd) return '';
+      return `<div class="floor-indicator room-conflict-stripe absolute inset-0.5 rounded-md border border-rose-300 flex items-center justify-center p-0.5 pointer-events-none z-0" title="Yksittäisiä huoneita varattu">
+        <span class="text-[8px] leading-tight font-semibold text-rose-800 text-center"><i class="fa-solid fa-triangle-exclamation mr-0.5"></i>Huoneet varattuja</span>
+      </div>`;
+    }
+
+    function renderBookingIcons(booking) {
+      const hasNotes = !!(booking.notes && booking.notes.trim());
+      const hasAttention = !!booking.needsAttention;
+      const hasKey = !!booking.keySent;
+      if (!hasNotes && !hasAttention && !hasKey) return '';
+
+      let html = '<div class="absolute bottom-0.5 right-0.5 flex items-center gap-1 z-[2]">';
+      if (hasNotes) {
+        html += `<span class="w-4 h-4 shrink-0 flex items-center justify-center rounded-full bg-white/20" title="${escapeHtml(booking.notes)}"><i class="fa-solid fa-note-sticky text-[9px] text-white drop-shadow"></i></span>`;
+      }
+      if (hasAttention) {
+        html += `<span class="w-4 h-4 shrink-0 bg-amber-400 border border-white rounded-full flex items-center justify-center shadow-sm" title="Vaatii erityistoimenpiteitä"><i class="fa-solid fa-triangle-exclamation text-[7px] text-amber-900"></i></span>`;
+      }
+      if (hasKey) {
+        html += `<span class="w-4 h-4 shrink-0 bg-emerald-400 border border-white rounded-full flex items-center justify-center shadow-sm" title="Avainkoodi lähetetty"><i class="fa-solid fa-key text-[7px] text-white"></i></span>`;
+      }
+      html += '</div>';
+      return html;
+    }
+
+    function bookingIconCount(booking) {
+      let n = 0;
+      if (booking.notes && booking.notes.trim()) n++;
+      if (booking.needsAttention) n++;
+      if (booking.keySent) n++;
+      return n;
+    }
+
+    function getBookingBarTitle(booking) {
+      const style = SOURCE_STYLES[booking.source];
+      const parts = [booking.guest, style.label];
+      if (booking.keySent) parts.push('Avainkoodi lähetetty');
+      if (booking.needsAttention) parts.push('Vaatii huomiota');
+      if (booking.notes) parts.push(booking.notes);
+      return escapeHtml(parts.join(' · '));
+    }
+
+    // ─── Render calendar ────────────────────────────────────────────────
+    function renderCalendar() {
+      const year = currentDate.getFullYear();
+      const month = currentDate.getMonth();
+      const days = daysInMonth(year, month);
+      const floorBookings = getActiveFloorBookings(year, month);
+
+      document.getElementById('monthLabel').textContent = `${MONTHS_FI[month]} ${year}`;
+
+      let html = '<table class="w-full border-collapse text-sm select-none">';
+
+      // Header row
+      html += '<thead><tr class="bg-slate-50">';
+      html += '<th class="room-col sticky left-0 z-20 bg-slate-50 border-b border-r border-slate-200 px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">Huone</th>';
+      for (let d = 1; d <= days; d++) {
+        const wd = WEEKDAYS[getWeekday(year, month, d)];
+        const weekend = isWeekend(year, month, d);
+        const today = isToday(year, month, d);
+        html += `<th class="day-cell border-b border-r border-slate-200 text-center ${weekend ? 'bg-slate-100/80' : ''} ${today ? 'bg-brand-50' : ''}">`;
+        html += `<div class="text-[10px] font-medium ${weekend ? 'text-rose-400' : 'text-slate-400'}">${wd}</div>`;
+        html += `<div class="text-sm font-bold ${today ? 'text-brand-600 bg-brand-100 rounded-full w-7 h-7 flex items-center justify-center mx-auto' : 'text-slate-700'}">${d}</div>`;
+        html += '</th>';
+      }
+      html += '</tr></thead><tbody>';
+
+      PROPERTIES.forEach(property => {
+        // Property group header
+        html += `<tr class="bg-slate-100/60">`;
+        html += `<td colspan="${days + 1}" class="sticky left-0 z-10 px-4 py-2 border-b border-slate-200">`;
+        html += `<span class="inline-flex items-center gap-2 text-xs font-bold text-slate-600 uppercase tracking-widest">`;
+        html += `<i class="fa-solid ${property.icon} text-brand-500"></i>${property.name}`;
+        html += `</span></td></tr>`;
+
+        property.rooms.forEach(room => {
+          html += `<tr class="hover:bg-slate-50/50 transition group">`;
+          html += `<td class="room-col sticky left-0 z-10 bg-white group-hover:bg-slate-50 border-b border-r border-slate-200 px-4 py-2">`;
+          html += `<div class="flex items-center gap-2">`;
+          if (room.isWholeFloor) {
+            html += `<i class="fa-solid fa-layer-group text-amber-500 text-xs"></i>`;
+          } else {
+            html += `<i class="fa-solid fa-door-open text-slate-300 text-xs"></i>`;
+          }
+          html += `<span class="font-medium text-slate-700 text-sm ${room.isWholeFloor ? 'text-amber-700 font-semibold' : ''}">${room.label}</span>`;
+          html += `</div></td>`;
+
+          const roomBookings = bookings.filter(b =>
+            b.roomId === room.id && dateOverlapsMonth(b.checkIn, b.checkOut, year, month)
+          );
+
+          let day = 1;
+          while (day <= days) {
+            const dateStr = formatDate(new Date(year, month, day));
+            const weekend = isWeekend(year, month, day);
+            const today = isToday(year, month, day);
+            const floorInd = room.floorLinked && isFloorBookedOnDay(day, year, month, floorBookings);
+            const roomConflictInd = room.isWholeFloor && isIndividualRoomBookedOnDay(day, year, month);
+            const turnover = isTurnoverDay(roomBookings, year, month, day);
+            const cellCls = `border-b border-r border-slate-200 relative cursor-pointer hover:bg-brand-50/40 transition ${weekend ? 'bg-slate-50/30' : ''} ${today ? 'bg-brand-50/20' : ''}${turnover ? ' has-turnover' : ''}`;
+
+            if (turnover) {
+              const departing = roomBookings.filter(b => b.checkOut === dateStr && b.checkIn !== dateStr);
+              const arriving = roomBookings.filter(b => b.checkIn === dateStr);
+              const multiArrive = arriving.find(b => getLastNightDay(b, year, month, days) > day);
+
+              if (multiArrive) {
+                const lastNight = getLastNightDay(multiArrive, year, month, days);
+                const colspan = lastNight - day + 1;
+                const style = SOURCE_STYLES[multiArrive.source];
+                html += `<td colspan="${colspan}" class="${cellCls} p-0.5 h-[52px]" data-room="${room.id}" data-date="${dateStr}">`;
+                if (floorInd) html += renderFloorOverlay(true);
+                if (roomConflictInd) html += renderRoomConflictOverlay(true);
+                departing.forEach(b => {
+                  html += `<div class="booking-bar ${SOURCE_STYLES[b.source].bg} text-white px-1 py-0.5 cursor-pointer absolute top-0.5 bottom-0.5 flex flex-col justify-center overflow-hidden z-[3]" style="left:1px;width:calc(${50 / colspan}% - 2px);border-radius:0.5rem 0.125rem 0.125rem 0.5rem" data-booking-id="${b.id}" title="${getBookingBarTitle(b)}"><div class="font-semibold text-[9px] truncate">${escapeHtml(b.guest.split(' ')[0])}</div></div>`;
+                });
+                html += renderContinuousBar(multiArrive, style, `left:calc(${50 / colspan}% + 1px);right:1px;border-radius:0.125rem 0.5rem 0.5rem 0.125rem`);
+                arriving.filter(b => b.id !== multiArrive.id).forEach(b => {
+                  html += renderHalfBar(b, 'right');
+                });
+                html += `</td>`;
+                day += colspan;
+                continue;
+              }
+
+              html += `<td class="day-cell ${cellCls} p-0.5" data-room="${room.id}" data-date="${dateStr}">`;
+              if (floorInd) html += renderFloorOverlay(true);
+              if (roomConflictInd) html += renderRoomConflictOverlay(true);
+              departing.forEach(b => { html += renderHalfBar(b, 'left'); });
+              arriving.forEach(b => { html += renderHalfBar(b, 'right'); });
+              html += `</td>`;
+              day++;
+              continue;
+            }
+
+            const starting = roomBookings.find(b => b.checkIn === dateStr);
+            if (starting) {
+              const lastNight = getLastNightDay(starting, year, month, days);
+              const colspan = lastNight - day + 1;
+              const style = SOURCE_STYLES[starting.source];
+              html += `<td colspan="${colspan}" class="${cellCls} p-0.5 h-[52px]" data-room="${room.id}" data-date="${dateStr}">`;
+              if (floorInd) html += renderFloorOverlay(true);
+              if (roomConflictInd) html += renderRoomConflictOverlay(true);
+              html += renderContinuousBar(starting, style, 'left:1px;right:1px;border-radius:0.5rem');
+              html += `</td>`;
+              day += colspan;
+              continue;
+            }
+
+            html += `<td class="day-cell ${cellCls}" data-room="${room.id}" data-date="${dateStr}">`;
+            if (floorInd) html += renderFloorOverlay(true);
+            if (roomConflictInd) html += renderRoomConflictOverlay(true);
+            html += `</td>`;
+            day++;
+          }
+
+          html += '</tr>';
+        });
+      });
+
+      html += '</tbody></table>';
+      document.getElementById('calendarContainer').innerHTML = html;
+
+      // Cell click handlers
+      document.querySelectorAll('[data-room]').forEach(cell => {
+        cell.addEventListener('click', () => openModal(cell.dataset.room, cell.dataset.date));
+      });
+
+      document.querySelectorAll('[data-booking-id]').forEach(bar => {
+        bar.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const booking = bookings.find(b => bookingIdsMatch(b.id, bar.dataset.bookingId));
+          if (booking) showBookingDetails(booking);
+        });
+      });
+    }
+
+    // ─── Modal ──────────────────────────────────────────────────────────
+    function populateRoomSelect(selectedId) {
+      const select = document.getElementById('formRoom');
+      select.innerHTML = '';
+      PROPERTIES.forEach(property => {
+        const group = document.createElement('optgroup');
+        group.label = property.name;
+        property.rooms.forEach(room => {
+          const opt = document.createElement('option');
+          opt.value = room.id;
+          opt.textContent = room.label;
+          if (room.id === selectedId) opt.selected = true;
+          group.appendChild(opt);
+        });
+        select.appendChild(group);
+      });
+    }
+
+    function openModal(roomId, dateStr) {
+      restoreForm();
+      populateRoomSelect(roomId || '');
+      delete document.getElementById('bookingForm').dataset.editId;
+      document.getElementById('modalTitle').textContent = 'Lisää varaus';
+      document.getElementById('formGuest').value = '';
+      document.getElementById('formContact').value = '';
+      document.getElementById('formPricePerNight').value = '';
+      document.getElementById('formCheckIn').value = dateStr || '';
+      document.getElementById('formCheckOut').value = '';
+      document.getElementById('formSource').value = 'own';
+      document.getElementById('formKeySent').checked = false;
+      document.getElementById('formNeedsAttention').checked = false;
+      document.getElementById('formNotes').value = '';
+      bindPricePreviewListeners('form');
+      restoreModalFooter();
+      resetModalScroll();
+      document.getElementById('modal').classList.remove('hidden');
+      document.body.style.overflow = 'hidden';
+    }
+
+    function closeModalFn() {
+      document.getElementById('modal').classList.add('hidden');
+      document.body.style.overflow = '';
+    }
+
+    function resetModalScroll() {
+      const scroll = document.getElementById('modalScroll');
+      if (scroll) scroll.scrollTop = 0;
+    }
+
+    function setModalFooter(html) {
+      document.getElementById('modalFooter').innerHTML = html;
+    }
+
+    function restoreModalFooter() {
+      setModalFooter(`
+        <div class="flex gap-3">
+          <button type="button" id="cancelModal" class="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 font-medium hover:bg-slate-50 transition">Peruuta</button>
+          <button type="submit" form="bookingForm" class="flex-1 px-4 py-2.5 rounded-xl bg-brand-600 text-white font-medium hover:bg-brand-700 shadow-md transition">
+            <i class="fa-solid fa-check mr-1.5"></i>Tallenna
+          </button>
+        </div>`);
+    }
+
+    function escapeHtml(str) {
+      if (!str) return '';
+      return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    async function updateBooking(bookingId, updates) {
+      try {
+        const updated = await updateBookingInDb(bookingId, updates);
+        if (updated) {
+          const idx = bookings.findIndex(b => bookingIdsMatch(b.id, bookingId));
+          if (idx !== -1) bookings[idx] = updated;
+          renderCalendar();
+        }
+        return updated;
+      } catch (err) {
+        alert('Tallennus epäonnistui: ' + err.message);
+        return null;
+      }
+    }
+
+    function showBookingDetails(booking) {
+      if (booking.source === 'own') {
+        showOwnBookingEdit(booking);
+      } else {
+        showExternalBookingDetails(booking);
+      }
+    }
+
+    function showExternalBookingDetails(booking) {
+      const room = ALL_ROOMS.find(r => r.id === booking.roomId);
+      const style = SOURCE_STYLES[booking.source];
+      const prop = PROPERTIES.find(p => p.id === room?.propertyId);
+
+      document.getElementById('modalTitle').textContent = 'Varauksen tiedot';
+      document.getElementById('bookingForm').innerHTML = `
+        <div class="space-y-4" data-details-id="${booking.id}">
+          <div class="flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-100 text-xs text-slate-500">
+            <i class="fa-solid fa-lock"></i> ${style.label}-varaus – perustiedot synkronoitu alustalta
+          </div>
+          <div class="flex items-center gap-3 p-3 rounded-xl ${style.light} border ${style.border}">
+            <div class="w-10 h-10 rounded-full ${style.bg} text-white flex items-center justify-center shrink-0"><i class="fa-solid fa-user"></i></div>
+            <div class="min-w-0">
+              <div class="font-bold text-slate-900">${escapeHtml(booking.guest)}</div>
+              <div class="text-sm ${style.text}">${style.label}</div>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-3 text-sm">
+            <div class="p-3 bg-slate-100 rounded-xl"><div class="text-slate-400 text-xs mb-1">Kohde</div><div class="font-medium text-slate-600">${escapeHtml(prop?.name || '')}</div></div>
+            <div class="p-3 bg-slate-100 rounded-xl"><div class="text-slate-400 text-xs mb-1">Huone</div><div class="font-medium text-slate-600">${escapeHtml(room?.label || '')}</div></div>
+            <div class="p-3 bg-slate-100 rounded-xl"><div class="text-slate-400 text-xs mb-1"><i class="fa-solid fa-lock text-[10px] mr-1"></i>Tulopäivä</div><div class="font-medium text-slate-600">${booking.checkIn}</div></div>
+            <div class="p-3 bg-slate-100 rounded-xl"><div class="text-slate-400 text-xs mb-1"><i class="fa-solid fa-lock text-[10px] mr-1"></i>Lähtöpäivä</div><div class="font-medium text-slate-600">${booking.checkOut}</div></div>
+            <div class="p-3 bg-slate-100 rounded-xl col-span-2"><div class="text-slate-400 text-xs mb-1">Yhteystiedot</div><div class="font-medium text-slate-600">${booking.contact ? escapeHtml(booking.contact) : '–'}</div></div>
+            <div class="p-3 bg-slate-100 rounded-xl col-span-2"><div class="text-slate-400 text-xs mb-1"><i class="fa-solid fa-euro-sign mr-1"></i>Hinta</div><div class="font-medium text-slate-600">${formatPriceDisplay(booking)}</div></div>
+          </div>
+
+          <div class="space-y-2">
+            <div class="flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-white">
+              <span class="text-sm font-medium text-slate-700"><i class="fa-solid fa-key text-emerald-500 mr-2"></i>Avainkoodi lähetetty</span>
+              <div class="flex items-center gap-2">
+                <span id="keySentLabel" class="text-xs font-medium ${booking.keySent ? 'text-emerald-600' : 'text-slate-400'}">${booking.keySent ? 'Kyllä' : 'Ei'}</span>
+                <label class="toggle-switch">
+                  <input type="checkbox" id="detailKeySent" ${booking.keySent ? 'checked' : ''}>
+                  <span class="toggle-slider"></span>
+                </label>
+              </div>
+            </div>
+            <div class="flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-white">
+              <span class="text-sm font-medium text-slate-700"><i class="fa-solid fa-triangle-exclamation text-amber-500 mr-2"></i>Vaatii erityistoimenpiteitä</span>
+              <div class="flex items-center gap-2">
+                <span id="attentionLabel" class="text-xs font-medium ${booking.needsAttention ? 'text-amber-600' : 'text-slate-400'}">${booking.needsAttention ? 'Kyllä' : 'Ei'}</span>
+                <label class="toggle-switch attention">
+                  <input type="checkbox" id="detailNeedsAttention" ${booking.needsAttention ? 'checked' : ''}>
+                  <span class="toggle-slider"></span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-sm font-medium text-slate-700 mb-1.5"><i class="fa-solid fa-note-sticky text-slate-400 mr-1"></i>Muistiinpanot / Tehtävät</label>
+            <textarea id="detailNotes" rows="3" placeholder="Esim. Lisää WC-paperia, Tarkista saunan kiuas..." class="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none transition resize-none">${escapeHtml(booking.notes)}</textarea>
+          </div>
+
+          <p id="saveStatus" class="text-xs text-emerald-600 font-medium hidden"><i class="fa-solid fa-check mr-1"></i>Tallennettu</p>
+        </div>`;
+
+      setModalFooter(`
+        <div class="flex gap-3">
+          <button type="button" id="closeDetails" class="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 font-medium hover:bg-slate-50 transition">Sulje</button>
+          <button type="button" id="saveDetails" class="flex-1 px-4 py-2.5 rounded-xl bg-brand-600 text-white font-medium hover:bg-brand-700 shadow-md transition">
+            <i class="fa-solid fa-floppy-disk mr-1"></i>Tallenna muutokset
+          </button>
+        </div>`);
+
+      resetModalScroll();
+      document.getElementById('modal').classList.remove('hidden');
+      document.body.style.overflow = 'hidden';
+
+      const bookingId = booking.id;
+      const flashSaved = () => {
+        const el = document.getElementById('saveStatus');
+        if (!el) return;
+        el.classList.remove('hidden');
+        setTimeout(() => el.classList.add('hidden'), 1800);
+      };
+
+      const saveEditableFields = () => {
+        const keySent = document.getElementById('detailKeySent').checked;
+        const needsAttention = document.getElementById('detailNeedsAttention').checked;
+        const notes = document.getElementById('detailNotes').value.trim();
+        document.getElementById('keySentLabel').textContent = keySent ? 'Kyllä' : 'Ei';
+        document.getElementById('keySentLabel').className = `text-xs font-medium ${keySent ? 'text-emerald-600' : 'text-slate-400'}`;
+        document.getElementById('attentionLabel').textContent = needsAttention ? 'Kyllä' : 'Ei';
+        document.getElementById('attentionLabel').className = `text-xs font-medium ${needsAttention ? 'text-amber-600' : 'text-slate-400'}`;
+        updateBooking(bookingId, { keySent, needsAttention, notes });
+        flashSaved();
+      };
+
+      document.getElementById('detailKeySent').addEventListener('change', saveEditableFields);
+      document.getElementById('detailNeedsAttention').addEventListener('change', saveEditableFields);
+      document.getElementById('saveDetails').addEventListener('click', saveEditableFields);
+      document.getElementById('closeDetails').addEventListener('click', () => { restoreForm(); closeModalFn(); });
+    }
+
+    function showOwnBookingEdit(booking) {
+      restoreForm();
+      populateRoomSelect(booking.roomId);
+      const form = document.getElementById('bookingForm');
+      form.dataset.editId = booking.id;
+
+      document.getElementById('modalTitle').textContent = 'Muokkaa varausta';
+      document.getElementById('formGuest').value = booking.guest;
+      document.getElementById('formContact').value = booking.contact || '';
+      document.getElementById('formPricePerNight').value = booking.pricePerNight ?? '';
+      document.getElementById('formCheckIn').value = booking.checkIn;
+      document.getElementById('formCheckOut').value = booking.checkOut;
+      document.getElementById('formSource').value = 'own';
+      document.getElementById('formKeySent').checked = booking.keySent;
+      document.getElementById('formNeedsAttention').checked = booking.needsAttention;
+      document.getElementById('formNotes').value = booking.notes || '';
+
+      document.getElementById('formSource').disabled = true;
+
+      setModalFooter(`
+        <div class="flex gap-3">
+          <button type="button" id="cancelModal" class="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 font-medium hover:bg-slate-50 transition">Peruuta</button>
+          <button type="submit" form="bookingForm" class="flex-1 px-4 py-2.5 rounded-xl bg-brand-600 text-white font-medium hover:bg-brand-700 shadow-md transition">
+            <i class="fa-solid fa-floppy-disk mr-1.5"></i>Tallenna muutokset
+          </button>
+          <button type="button" id="deleteBooking" class="px-4 py-2.5 rounded-xl bg-rose-50 text-rose-600 font-medium hover:bg-rose-100 transition border border-rose-200" title="Poista varaus">
+            <i class="fa-solid fa-trash-can"></i>
+          </button>
+        </div>`);
+
+      document.getElementById('deleteBooking').addEventListener('click', async () => {
+        if (confirm('Haluatko varmasti poistaa tämän varauksen?')) {
+          try {
+            await deleteBookingFromDb(booking.id);
+            bookings = bookings.filter(b => !bookingIdsMatch(b.id, booking.id));
+            restoreForm();
+            closeModalFn();
+            renderCalendar();
+          } catch (err) {
+            alert('Poisto epäonnistui: ' + err.message);
+          }
+        }
+      });
+
+      bindPricePreviewListeners('form');
+      resetModalScroll();
+      document.getElementById('modal').classList.remove('hidden');
+      document.body.style.overflow = 'hidden';
+    }
+
+    function restoreForm() {
+      const form = document.getElementById('bookingForm');
+      form.innerHTML = `
+        <div>
+          <label class="block text-sm font-medium text-slate-700 mb-1.5">Huone</label>
+          <select id="formRoom" required class="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none transition"></select>
+        </div>
+        <div>
+          <label class="block text-sm font-medium text-slate-700 mb-1.5">Asiakkaan nimi</label>
+          <input type="text" id="formGuest" required placeholder="Esim. Matti Meikäläinen" class="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none transition">
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label class="block text-sm font-medium text-slate-700 mb-1.5">Yhteystiedot</label>
+            <input type="text" id="formContact" placeholder="Puhelin / sähköposti" class="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none transition">
+          </div>
+          <div>
+            <label class="block text-sm font-medium text-slate-700 mb-1.5">Hinta per yö (€)</label>
+            <input type="number" id="formPricePerNight" min="0" step="0.01" placeholder="0.00" class="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none transition">
+          </div>
+        </div>
+        <p id="formPricePreview" class="text-sm text-slate-500 -mt-2 hidden"></p>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label class="block text-sm font-medium text-slate-700 mb-1.5">Tulopäivä</label>
+            <input type="date" id="formCheckIn" required class="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none transition">
+          </div>
+          <div>
+            <label class="block text-sm font-medium text-slate-700 mb-1.5">Lähtöpäivä</label>
+            <input type="date" id="formCheckOut" required class="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none transition">
+          </div>
+        </div>
+        <div>
+          <label class="block text-sm font-medium text-slate-700 mb-1.5">Varauslähde</label>
+          <select id="formSource" required class="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none transition">
+            <option value="airbnb">Airbnb</option>
+            <option value="booking">Booking.com</option>
+            <option value="own">Oma / Manuaalinen</option>
+          </select>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label class="flex items-center gap-3 p-3 rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50 transition">
+            <input type="checkbox" id="formKeySent" class="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500">
+            <span class="text-sm font-medium text-slate-700"><i class="fa-solid fa-key text-emerald-500 mr-1"></i>Avainkoodi lähetetty</span>
+          </label>
+          <label class="flex items-center gap-3 p-3 rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50 transition">
+            <input type="checkbox" id="formNeedsAttention" class="w-4 h-4 rounded border-slate-300 text-amber-500 focus:ring-amber-500">
+            <span class="text-sm font-medium text-slate-700"><i class="fa-solid fa-triangle-exclamation text-amber-500 mr-1"></i>Vaatii erityistoimenpiteitä</span>
+          </label>
+        </div>
+        <div>
+          <label class="block text-sm font-medium text-slate-700 mb-1.5"><i class="fa-solid fa-note-sticky text-slate-400 mr-1"></i>Muistiinpanot / Tehtävät</label>
+          <textarea id="formNotes" rows="3" placeholder="Esim. Lisää WC-paperia, Tarkista saunan kiuas..." class="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none transition resize-none"></textarea>
+        </div>`;
+      delete form.dataset.editId;
+      const sourceSelect = form.querySelector('#formSource');
+      if (sourceSelect) {
+        sourceSelect.value = 'own';
+        sourceSelect.disabled = false;
+      }
+      restoreModalFooter();
+    }
+
+    function bindFormEvents() {
+      const form = document.getElementById('bookingForm');
+      if (form.dataset.bound) return;
+      form.dataset.bound = 'true';
+      form.addEventListener('submit', handleFormSubmit);
+    }
+
+    function initModalDelegation() {
+      document.getElementById('modal').addEventListener('click', (e) => {
+        if (e.target.closest('#cancelModal')) {
+          restoreForm();
+          closeModalFn();
+        }
+      });
+    }
+
+    async function handleFormSubmit(e) {
+      e.preventDefault();
+      const form = document.getElementById('bookingForm');
+      const editId = form.dataset.editId || null;
+      const roomId = document.getElementById('formRoom').value;
+      const guest = document.getElementById('formGuest').value.trim();
+      const contact = document.getElementById('formContact').value.trim();
+      const priceRaw = document.getElementById('formPricePerNight').value;
+      const pricePerNight = priceRaw !== '' ? parseFloat(priceRaw) : null;
+      const checkIn = document.getElementById('formCheckIn').value;
+      const checkOut = document.getElementById('formCheckOut').value;
+      const source = editId ? 'own' : document.getElementById('formSource').value;
+      const keySent = document.getElementById('formKeySent').checked;
+      const needsAttention = document.getElementById('formNeedsAttention').checked;
+      const notes = document.getElementById('formNotes').value.trim();
+
+      if (!guest || !checkIn || !checkOut) return;
+      if (parseDate(checkOut) <= parseDate(checkIn)) {
+        alert('Lähtöpäivän tulee olla tulopäivän jälkeen.');
+        return;
+      }
+
+      const conflict = getBookingConflict(roomId, checkIn, checkOut, editId);
+      if (conflict) {
+        alert(conflict);
+        return;
+      }
+
+      const bookingData = { roomId, guest, contact, pricePerNight, checkIn, checkOut, source, keySent, needsAttention, notes };
+
+      try {
+        if (editId) {
+          await updateBooking(editId, bookingData);
+        } else {
+          await insertBookingToDb(bookingData);
+          await fetchBookingsFromDb();
+          renderCalendar();
+        }
+        restoreForm();
+        closeModalFn();
+      } catch (err) {
+        alert('Tallennus epäonnistui: ' + err.message);
+      }
+    }
+
+    // ─── Event listeners ────────────────────────────────────────────────
+    document.getElementById('prevMonth').addEventListener('click', () => {
+      currentDate.setMonth(currentDate.getMonth() - 1);
+      renderCalendar();
+    });
+
+    document.getElementById('nextMonth').addEventListener('click', () => {
+      currentDate.setMonth(currentDate.getMonth() + 1);
+      renderCalendar();
+    });
+
+    document.getElementById('addBookingBtn').addEventListener('click', () => openModal());
+    document.getElementById('loadDemoBtn').addEventListener('click', () => applyDemoBookings());
+    document.getElementById('icalSyncBtn').addEventListener('click', () => void syncAllIcalFeeds());
+
+    document.getElementById('logoutBtn').addEventListener('click', async () => {
+      await supabaseClient.auth.signOut();
+      closeModalFn();
+    });
+
+    document.getElementById('loginForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = document.getElementById('loginEmail').value.trim();
+      const password = document.getElementById('loginPassword').value;
+      const errEl = document.getElementById('loginError');
+      const btn = document.getElementById('loginBtn');
+      errEl.classList.add('hidden');
+      btn.disabled = true;
+      btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Kirjaudutaan...';
+      try {
+        const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+        if (error) {
+          errEl.textContent = error.message === 'Invalid login credentials'
+            ? 'Virheellinen sähköposti tai salasana.'
+            : error.message;
+          errEl.classList.remove('hidden');
+          return;
+        }
+        if (data.session) await showAppForSession(data.session);
+      } catch (err) {
+        errEl.textContent = 'Yhteysvirhe: ' + (err.message || 'Yritä uudelleen.');
+        errEl.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fa-solid fa-right-to-bracket"></i> Kirjaudu sisään';
+      }
+    });
+
+    document.getElementById('closeModal').addEventListener('click', () => { restoreForm(); closeModalFn(); });
+    document.getElementById('modalBackdrop').addEventListener('click', () => { restoreForm(); closeModalFn(); });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { restoreForm(); closeModalFn(); }
+    });
+
+    // ─── Init ───────────────────────────────────────────────────────────
+    bindFormEvents();
+    initModalDelegation();
+    bindPricePreviewListeners('form');
+    initAuth();
+  </script>
+</body>
+</html>
